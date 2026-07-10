@@ -1468,7 +1468,8 @@ window.saveNewDeposit = function () {
  * 訂金表：作帳狀態勾選切換 (勾選會往下排)
  */
 window.toggleDepositChecked = function (id, isChecked) {
-    const item = state.deposits.find(d => d.訂編 === id);
+    // 強制轉為字串進行比對，防止型態不一致（試算表讀出之數字與前端傳入之字串）
+    const item = state.deposits.find(d => String(d.訂編) === String(id));
     if (item) {
         item.狀態 = isChecked ? "已作帳" : "待處理";
         renderDeposits();
@@ -1481,7 +1482,8 @@ window.toggleDepositChecked = function (id, isChecked) {
  * 訂金表：點擊切換訂/尾狀態
  */
 window.toggleDepositType = function (id) {
-    const item = state.deposits.find(d => d.訂編 === id);
+    // 強制轉為字串進行比對，防止型態不一致
+    const item = state.deposits.find(d => String(d.訂編) === String(id));
     if (item) {
         item['訂/尾'] = item['訂/尾'] === '尾' ? '訂' : '尾';
         renderDeposits();
@@ -1494,7 +1496,8 @@ window.toggleDepositType = function (id) {
  * 訂金表：欄位值直接編輯與同步
  */
 window.updateDepositField = function (id, field, value) {
-    const item = state.deposits.find(d => d.訂編 === id);
+    // 強制轉為字串進行比對，防止型態不一致
+    const item = state.deposits.find(d => String(d.訂編) === String(id));
     if (item) {
         item[field] = value.trim();
         saveLocalData();
@@ -1512,7 +1515,8 @@ window.updateDepositField = function (id, field, value) {
  */
 function deleteDepositItem(id) {
     if (confirm(`確定要刪除訂單編號為 #${id} 的訂金紀錄嗎？`)) {
-        state.deposits = state.deposits.filter(d => d.訂編 !== id);
+        // 強制轉為字串進行篩選比對，防止型態不一致
+        state.deposits = state.deposits.filter(d => String(d.訂編) !== String(id));
         renderDeposits();
         executeBackendAction("deleteDeposit", { id: id }).then(() => {
             showToast(`已刪除訂金紀錄 #${id}`);
