@@ -100,6 +100,33 @@
                             </div>
                         </div>
 
+                        <!-- 行事曆連動卡片 -->
+                        <div class="card margin-top" id="calendar-card">
+                            <div class="card-header calendar-card-header">
+                                <h2>📅 行事曆 <span class="calendar-date-label" id="calendar-date-label"></span></h2>
+                                <div class="calendar-header-actions">
+                                    <div class="filter-bar" id="calendar-view-filters" style="margin-bottom: 0;">
+                                        <button class="filter-btn active" data-calview="day">當日</button>
+                                        <button class="filter-btn" data-calview="week">近 7 天</button>
+                                    </div>
+                                    <span class="badge" id="calendar-count">0 項行程</span>
+                                </div>
+                            </div>
+                            <div class="calendar-add-group">
+                                <select id="new-cal-type" class="cal-type-select" title="選擇要新增活動或工作">
+                                    <option value="event">📅 活動</option>
+                                    <option value="task">☑️ 工作</option>
+                                </select>
+                                <input type="time" id="new-cal-time" class="cal-time-input" title="開始時間（留空為全天活動）">
+                                <input type="text" id="new-cal-title" placeholder="新增該日活動（時間留空為全天），按 Enter 送出...">
+                                <button id="btn-add-cal" class="btn-primary">新增</button>
+                            </div>
+                            <ul class="calendar-list" id="calendar-list-container">
+                                <!-- 由 JS 動態生成 -->
+                                <li class="empty-msg">載入中...</li>
+                            </ul>
+                        </div>
+
                         <!-- 待辦清單卡片 -->
                         <div class="card margin-top">
                             <div class="card-header">
@@ -464,8 +491,8 @@
     </datalist>
 
     <!-- 腳本引入 -->
-    <script src="config.js"></script>
-    <script src="script.js?v=2.1"></script>
+    <script src="config.js?v=2.3"></script>
+    <script src="script.js?v=2.4"></script>
 </body>
 
 </html>

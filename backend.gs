@@ -14,6 +14,9 @@
 // 預設收件信箱（多組信箱以逗號分隔）
 const DEFAULT_EMAIL = "service@yaling-hotel.tw, yu@yaling-hotel.tw";
 
+// 要連動的 Google 日曆 ID（留空字串 "" 代表使用此帳號的主日曆；若要指定特定日曆，請填入該日曆的 ID）
+const CALENDAR_ID = "";
+
 // 系統登入密碼 (必須與前端 config.js 中的密碼保持一致)
 const LOGIN_PASSWORD = "496527";
 
@@ -54,6 +57,26 @@ function doGet(e) {
     const deposits = getSheetData(ss.getSheetByName('訂金表'), false); // 訂金以訂編為主鍵
     const routineConfig = getSheetData(ss.getSheetByName('例行項目配置'), false);
 
+    // 取得 Google 日曆行程（過去 30 天 ~ 未來 120 天），若尚未授權日曆權限不影響其餘資料同步
+    let calendarEvents = [];
+    let calendarError = "";
+    try {
+      calendarEvents = getCalendarEventsRange(-30, 120, ss.getSpreadsheetTimeZone());
+    } catch (calErr) {
+      calendarError = calErr.toString();
+    }
+
+    // 取得 Google 日曆「工作」(Google Tasks)（過去 30 天 ~ 未來 120 天）
+    let googleTasks = [];
+    let tasksError = "";
+    try {
+      const tasksResult = getGoogleTasksRange(-30, 120, ss.getSpreadsheetTimeZone());
+      googleTasks = tasksResult.tasks;
+      tasksError = tasksResult.error;
+    } catch (taskErr) {
+      tasksError = taskErr.toString();
+    }
+
     const result = {
       status: 'success',
       data: {
@@ -62,7 +85,11 @@ function doGet(e) {
         dailyChecklist: dailyChecklist,
         dailyTasks: dailyTasks,
         deposits: deposits,
-        routineConfig: routineConfig
+        routineConfig: routineConfig,
+        calendarEvents: calendarEvents,
+        calendarError: calendarError,
+        googleTasks: googleTasks,
+        tasksError: tasksError
       }
     };
     
@@ -137,6 +164,31 @@ function doPost(e) {
       case 'sendShuttleEmail':
         sendShuttleEmail(params.date, params.email || DEFAULT_EMAIL);
         result.message = '郵件發送成功';
+        break;
+
+      case 'addCalendarEvent':
+        result.event = addCalendarEvent(params.data, ss.getSpreadsheetTimeZone());
+        result.message = '行事曆行程新增成功';
+        break;
+
+      case 'deleteCalendarEvent':
+        deleteCalendarEvent(params.id, params.date);
+        result.message = '行事曆行程刪除成功';
+        break;
+
+      case 'addGoogleTask':
+        result.task = addGoogleTask(params.data);
+        result.message = '工作項目新增成功';
+        break;
+
+      case 'toggleGoogleTask':
+        toggleGoogleTask(params.taskListId, params.taskId, params.completed);
+        result.message = '工作狀態更新成功';
+        break;
+
+      case 'deleteGoogleTask':
+        deleteGoogleTask(params.taskListId, params.taskId);
+        result.message = '工作項目刪除成功';
         break;
         
       default:
@@ -529,4 +581,328 @@ function sendShuttleEmail(dateStr, targetEmail) {
     subject: `【民宿接送機】${dateStr} `,
     htmlBody: htmlBody
   });
+}
+
+// ==========================================================================
+// Google 日曆連動功能 (Google Calendar)
+// ==========================================================================
+
+/**
+ * 取得目標 Google 日曆物件（若 CALENDAR_ID 留空則回傳預設主日曆）
+ */
+function getTargetCalendar() {
+  if (CALENDAR_ID && CALENDAR_ID.trim() !== "") {
+    const cal = CalendarApp.getCalendarById(CALENDAR_ID.trim());
+    if (!cal) {
+      throw new Error('找不到指定的日曆 ID：' + CALENDAR_ID);
+    }
+    return cal;
+  }
+  return CalendarApp.getDefaultCalendar();
+}
+
+/**
+ * 將 Google CalendarEvent 物件格式化為前端使用的 JSON 結構
+ */
+function formatCalendarEvent(ev, timeZone) {
+  const isAllDay = ev.isAllDayEvent();
+  let startDateStr = "";
+  let endDateStr = "";
+  let startTimeStr = "";
+  let endTimeStr = "";
+
+  if (isAllDay) {
+    const startObj = ev.getAllDayStartDate();
+    const endObjExclusive = ev.getAllDayEndDate();
+    // Google 全天行程的結束日期為「不含當天」(exclusive)，減去 1 天轉為實際最後一天
+    let endObjInclusive = new Date(endObjExclusive.getTime() - 86400000);
+    if (endObjInclusive < startObj) {
+      endObjInclusive = startObj;
+    }
+    startDateStr = Utilities.formatDate(startObj, timeZone, "yyyy-MM-dd");
+    endDateStr = Utilities.formatDate(endObjInclusive, timeZone, "yyyy-MM-dd");
+  } else {
+    const startObj = ev.getStartTime();
+    const endObj = ev.getEndTime();
+    startDateStr = Utilities.formatDate(startObj, timeZone, "yyyy-MM-dd");
+    // 若結束時間剛好在隔日 00:00:00，歸屬於前一天避免多出現在隔日
+    const endCheck = (endObj > startObj && Utilities.formatDate(endObj, timeZone, "HH:mm:ss") === "00:00:00")
+      ? new Date(endObj.getTime() - 60000)
+      : endObj;
+    endDateStr = Utilities.formatDate(endCheck, timeZone, "yyyy-MM-dd");
+    startTimeStr = Utilities.formatDate(startObj, timeZone, "HH:mm");
+    endTimeStr = Utilities.formatDate(endObj, timeZone, "HH:mm");
+  }
+
+  return {
+    id: ev.getId(),
+    itemType: "event",
+    title: ev.getTitle() || "(無標題)",
+    date: startDateStr,
+    endDate: endDateStr,
+    startTime: startTimeStr,
+    endTime: endTimeStr,
+    isAllDay: isAllDay,
+    location: ev.getLocation() || "",
+    description: ev.getDescription() || ""
+  };
+}
+
+/**
+ * 讀取指定天數範圍內的 Google 日曆行程
+ */
+function getCalendarEventsRange(daysBefore, daysAfter, timeZone) {
+  const cal = getTargetCalendar();
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysBefore, 0, 0, 0);
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysAfter, 23, 59, 59);
+
+  const events = cal.getEvents(start, end);
+  return events.map(ev => formatCalendarEvent(ev, timeZone));
+}
+
+/**
+ * 在 Google 日曆中新增行程
+ */
+function addCalendarEvent(eventData, timeZone) {
+  if (!eventData || !eventData.date || !eventData.title) {
+    throw new Error('缺少必要的日期或行程標題');
+  }
+
+  const cal = getTargetCalendar();
+  const parts = String(eventData.date).split('-');
+  const year = parseInt(parts[0], 10);
+  const month = parseInt(parts[1], 10) - 1;
+  const day = parseInt(parts[2], 10);
+
+  const options = {};
+  if (eventData.description) options.description = eventData.description;
+  if (eventData.location) options.location = eventData.location;
+
+  let createdEvent;
+  if (!eventData.startTime) {
+    // 未填寫時間 -> 建立全天行程
+    const targetDate = new Date(year, month, day);
+    createdEvent = cal.createAllDayEvent(eventData.title, targetDate, options);
+  } else {
+    const startParts = String(eventData.startTime).split(':');
+    const startHour = parseInt(startParts[0], 10) || 0;
+    const startMin = parseInt(startParts[1], 10) || 0;
+    const startDateTime = new Date(year, month, day, startHour, startMin, 0);
+
+    let endDateTime;
+    if (eventData.endTime) {
+      const endParts = String(eventData.endTime).split(':');
+      const endHour = parseInt(endParts[0], 10) || startHour;
+      const endMin = parseInt(endParts[1], 10) || startMin;
+      endDateTime = new Date(year, month, day, endHour, endMin, 0);
+      if (endDateTime <= startDateTime) {
+        endDateTime = new Date(startDateTime.getTime() + 60 * 60 * 1000);
+      }
+    } else {
+      // 未填結束時間預設為 1 小時
+      endDateTime = new Date(startDateTime.getTime() + 60 * 60 * 1000);
+    }
+
+    createdEvent = cal.createEvent(eventData.title, startDateTime, endDateTime, options);
+  }
+
+  return formatCalendarEvent(createdEvent, timeZone);
+}
+
+/**
+ * 刪除指定的 Google 日曆行程
+ */
+function deleteCalendarEvent(eventId, dateStr) {
+  if (!eventId) throw new Error('缺少行程 ID');
+  const cal = getTargetCalendar();
+
+  // 優先在該日期前後查找（可正確刪除重複性行程的單次事件）
+  if (dateStr) {
+    const parts = String(dateStr).split('-');
+    if (parts.length === 3) {
+      const year = parseInt(parts[0], 10);
+      const month = parseInt(parts[1], 10) - 1;
+      const day = parseInt(parts[2], 10);
+      const dayStart = new Date(year, month, day - 1, 0, 0, 0);
+      const dayEnd = new Date(year, month, day + 1, 23, 59, 59);
+      const events = cal.getEvents(dayStart, dayEnd);
+      for (let i = 0; i < events.length; i++) {
+        if (events[i].getId() === eventId) {
+          events[i].deleteEvent();
+          return;
+        }
+      }
+    }
+  }
+
+  // 備用方式：直接以 ID 查找
+  const ev = cal.getEventById(eventId);
+  if (ev) {
+    ev.deleteEvent();
+    return;
+  }
+
+  throw new Error('找不到對應的行事曆行程');
+}
+
+// ==========================================================================
+// Google 日曆「工作」連動功能 (Google Tasks API)
+// 使用前需在 Apps Script 左側「服務 (+)」啟用「Tasks API」
+// ==========================================================================
+
+/**
+ * 一次性測試並授權 Google 日曆與 Google Tasks 權限
+ * （請在 Apps Script 編輯器上方選擇此函式並按「執行」完成授權）
+ */
+function testCalendarAndTasksAuth() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const cal = getTargetCalendar();
+  Logger.log('已成功連線日曆：' + cal.getName());
+  if (typeof Tasks === 'undefined') {
+    throw new Error('尚未在左側「服務 (+)」加入「Tasks API」，請先加入後再執行一次。');
+  }
+  const lists = Tasks.Tasklists.list({ maxResults: 10 });
+  const listItems = (lists && lists.items) ? lists.items : [];
+  Logger.log('已成功連線 Google Tasks，共找到 ' + listItems.length + ' 個工作清單');
+  const taskRes = getGoogleTasksRange(-30, 120, tz);
+  Logger.log('共抓到有日期的工作：' + taskRes.tasks.length + ' 筆');
+  taskRes.tasks.slice(0, 10).forEach(t => {
+    Logger.log(' - [' + t.date + '] ' + t.title + ' (完成:' + t.completed + ')');
+  });
+}
+
+/**
+ * 讀取指定天數範圍內、有設定日期的 Google Tasks 工作項目
+ */
+function getGoogleTasksRange(daysBefore, daysAfter, timeZone) {
+  if (typeof Tasks === 'undefined') {
+    return { tasks: [], error: 'NOT_ENABLED' };
+  }
+
+  const now = new Date();
+  const minDateObj = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysBefore);
+  const maxDateObj = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysAfter);
+  const minDateStr = Utilities.formatDate(minDateObj, timeZone, "yyyy-MM-dd");
+  const maxDateStr = Utilities.formatDate(maxDateObj, timeZone, "yyyy-MM-dd");
+
+  const taskListsResp = Tasks.Tasklists.list({ maxResults: 100 });
+  const taskLists = (taskListsResp && taskListsResp.items) ? taskListsResp.items : [];
+  const results = [];
+
+  taskLists.forEach(list => {
+    let pageToken = null;
+    do {
+      const opts = {
+        showCompleted: true,
+        showHidden: true,
+        maxResults: 100
+      };
+      if (pageToken) opts.pageToken = pageToken;
+
+      const resp = Tasks.Tasks.list(list.id, opts);
+      const items = (resp && resp.items) ? resp.items : [];
+
+      items.forEach(t => {
+        if (t.deleted || !t.due) return;
+        // Google Tasks 的 due 為 RFC 3339 (YYYY-MM-DDT00:00:00.000Z)，直接取前 10 碼最準確
+        const dueDateStr = String(t.due).slice(0, 10);
+        const isCompleted = t.status === "completed";
+        // 未完成的工作不論逾期多久皆保留，已完成的工作則保留在指定日期範圍內
+        if ((!isCompleted && dueDateStr <= maxDateStr) || (dueDateStr >= minDateStr && dueDateStr <= maxDateStr)) {
+          results.push({
+            id: t.id,
+            itemType: "task",
+            taskListId: list.id,
+            taskListTitle: list.title || "",
+            title: t.title || "(無標題工作)",
+            date: dueDateStr,
+            endDate: dueDateStr,
+            startTime: "",
+            endTime: "",
+            isAllDay: true,
+            completed: isCompleted,
+            location: "",
+            description: t.notes || ""
+          });
+        }
+      });
+
+      pageToken = resp ? resp.nextPageToken : null;
+    } while (pageToken);
+  });
+
+  return { tasks: results, error: "" };
+}
+
+/**
+ * 在 Google Tasks 預設清單中新增一筆有日期的工作
+ */
+function addGoogleTask(taskData) {
+  if (typeof Tasks === 'undefined') {
+    throw new Error('尚未啟用 Google Tasks API 服務');
+  }
+  if (!taskData || !taskData.date || !taskData.title) {
+    throw new Error('缺少必要的日期或工作名稱');
+  }
+
+  const listsResp = Tasks.Tasklists.list({ maxResults: 1 });
+  const defaultList = (listsResp && listsResp.items && listsResp.items.length > 0)
+    ? listsResp.items[0]
+    : { id: '@default', title: '' };
+
+  const created = Tasks.Tasks.insert({
+    title: taskData.title,
+    due: String(taskData.date) + "T00:00:00.000Z",
+    notes: taskData.description || ""
+  }, defaultList.id);
+
+  return {
+    id: created.id,
+    itemType: "task",
+    taskListId: defaultList.id,
+    taskListTitle: defaultList.title || "",
+    title: created.title || taskData.title,
+    date: created.due ? String(created.due).slice(0, 10) : String(taskData.date),
+    endDate: created.due ? String(created.due).slice(0, 10) : String(taskData.date),
+    startTime: "",
+    endTime: "",
+    isAllDay: true,
+    completed: created.status === "completed",
+    location: "",
+    description: created.notes || ""
+  };
+}
+
+/**
+ * 切換 Google Tasks 工作完成狀態
+ */
+function toggleGoogleTask(taskListId, taskId, completed) {
+  if (typeof Tasks === 'undefined') {
+    throw new Error('尚未啟用 Google Tasks API 服務');
+  }
+  const listId = taskListId || '@default';
+  const task = Tasks.Tasks.get(listId, taskId);
+  if (!task) throw new Error('找不到指定的工作項目');
+
+  if (completed) {
+    task.status = "completed";
+  } else {
+    task.status = "needsAction";
+    delete task.completed;
+  }
+
+  Tasks.Tasks.update(task, listId, taskId);
+}
+
+/**
+ * 刪除指定的 Google Tasks 工作項目
+ */
+function deleteGoogleTask(taskListId, taskId) {
+  if (typeof Tasks === 'undefined') {
+    throw new Error('尚未啟用 Google Tasks API 服務');
+  }
+  const listId = taskListId || '@default';
+  Tasks.Tasks.remove(listId, taskId);
 }

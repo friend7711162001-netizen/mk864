@@ -12,6 +12,8 @@ let state = {
     dailyChecklist: [], // 每日房況檢點 (日期相關)
     dailyTasks: [],     // 每日 17 項例行任務狀態 (日期相關)
     deposits: [],       // 訂金紀錄 (全域，以編號或入住日排序)
+    calendarEvents: [], // Google 日曆活動 (日期相關)
+    googleTasks: [],    // Google 日曆工作 (Google Tasks)
     routineTasksList: [ // 例行項目配置 (預設值，同步時由試算表覆蓋)
         "續住整理", "補樓梯間備品", "通知洗衣廠", "通知清潔人員",
         "行程船票開立", "傳明日接送機表", "預訂明日早餐", "與客核對接送機",
@@ -23,6 +25,11 @@ let state = {
     depositSortField: 'default', // 訂金排序欄位：'default', '訂編', '入住日'
     depositSortOrder: 'asc',     // 訂金排序順序：'asc', 'desc'
     currentTodoFilter: 'pending', // 待辦篩選狀態
+    currentCalendarView: 'day',  // 行事曆檢視模式：'day' 或 'week'
+    calendarStatus: 'ok',        // 行事曆狀態：'ok', 'not_deployed', 'error'
+    calendarErrorMsg: '',        // 行事曆錯誤訊息
+    tasksStatus: 'ok',           // 工作(Tasks)狀態：'ok', 'not_enabled', 'error'
+    tasksErrorMsg: '',           // 工作(Tasks)錯誤訊息
     isConnected: false  // 是否成功連線到 Google Sheets
 };
 
@@ -278,6 +285,42 @@ function initEventListeners() {
     document.getElementById("routine-add-input").addEventListener("keypress", (e) => {
         if (e.key === "Enter") addRoutineTaskItem();
     });
+
+    // 11. 行事曆檢視切換與新增行程事件
+    const calViewButtons = document.querySelectorAll("#calendar-view-filters .filter-btn");
+    calViewButtons.forEach(btn => {
+        btn.addEventListener("click", () => {
+            calViewButtons.forEach(b => b.classList.remove("active"));
+            btn.classList.add("active");
+            state.currentCalendarView = btn.dataset.calview;
+            renderCalendar();
+        });
+    });
+
+    const btnAddCal = document.getElementById("btn-add-cal");
+    const newCalTitle = document.getElementById("new-cal-title");
+    const newCalType = document.getElementById("new-cal-type");
+    const newCalTime = document.getElementById("new-cal-time");
+    if (btnAddCal) btnAddCal.addEventListener("click", addNewCalendarEvent);
+    if (newCalTitle) {
+        newCalTitle.addEventListener("keypress", (e) => {
+            if (e.key === "Enter") addNewCalendarEvent();
+        });
+    }
+    if (newCalType) {
+        newCalType.addEventListener("change", () => {
+            const isTask = newCalType.value === "task";
+            if (newCalTime) {
+                newCalTime.classList.toggle("hidden", isTask);
+                if (isTask) newCalTime.value = "";
+            }
+            if (newCalTitle) {
+                newCalTitle.placeholder = isTask
+                    ? "新增該日工作事項，按 Enter 送出..."
+                    : "新增該日活動（時間留空為全天），按 Enter 送出...";
+            }
+        });
+    }
 }
 
 /**
@@ -352,6 +395,40 @@ async function syncData(showOverlay = false, silent = false) {
             state.deposits = result.data.deposits || [];
             if (result.data.routineConfig && result.data.routineConfig.length > 0) {
                 state.routineTasksList = result.data.routineConfig.map(r => r.項目名稱);
+            }
+
+            // 處理 Google 日曆同步資料與狀態
+            if (serverData.calendarError) {
+                state.calendarEvents = [];
+                state.calendarStatus = 'error';
+                state.calendarErrorMsg = serverData.calendarError;
+            } else if (Array.isArray(serverData.calendarEvents)) {
+                state.calendarEvents = serverData.calendarEvents;
+                state.calendarStatus = 'ok';
+                state.calendarErrorMsg = '';
+            } else {
+                // 後端 GAS 尚未更新部署行事曆功能
+                state.calendarStatus = 'not_deployed';
+                state.calendarErrorMsg = '';
+            }
+
+            // 處理 Google Tasks（工作）同步資料與狀態
+            if (serverData.tasksError === 'NOT_ENABLED') {
+                state.googleTasks = [];
+                state.tasksStatus = 'not_enabled';
+                state.tasksErrorMsg = '';
+            } else if (serverData.tasksError) {
+                state.googleTasks = [];
+                state.tasksStatus = 'error';
+                state.tasksErrorMsg = serverData.tasksError;
+            } else if (Array.isArray(serverData.googleTasks)) {
+                state.googleTasks = serverData.googleTasks;
+                state.tasksStatus = 'ok';
+                state.tasksErrorMsg = '';
+            } else {
+                // 後端 GAS 尚未部署包含 Google Tasks 的新版本
+                state.tasksStatus = 'not_deployed';
+                state.tasksErrorMsg = '';
             }
             state.isConnected = true;
 
@@ -429,6 +506,8 @@ function loadLocalData() {
     state.dailyChecklist = JSON.parse(localStorage.getItem("mk_dailyChecklist")) || [];
     state.dailyTasks = JSON.parse(localStorage.getItem("mk_dailyTasks")) || [];
     state.deposits = JSON.parse(localStorage.getItem("mk_deposits")) || [];
+    state.calendarEvents = JSON.parse(localStorage.getItem("mk_calendarEvents")) || [];
+    state.googleTasks = JSON.parse(localStorage.getItem("mk_googleTasks")) || [];
 }
 
 /**
@@ -441,6 +520,8 @@ function saveLocalData() {
     localStorage.setItem("mk_dailyChecklist", JSON.stringify(state.dailyChecklist));
     localStorage.setItem("mk_dailyTasks", JSON.stringify(state.dailyTasks));
     localStorage.setItem("mk_deposits", JSON.stringify(state.deposits));
+    localStorage.setItem("mk_calendarEvents", JSON.stringify(state.calendarEvents));
+    localStorage.setItem("mk_googleTasks", JSON.stringify(state.googleTasks));
 }
 
 /**
@@ -468,10 +549,220 @@ function updateConnectionUI() {
  */
 function renderAll() {
     renderTodos();
+    renderCalendar();
     renderRoomTable();
     renderRoutineTasks();
     renderShuttle();
     renderDeposits();
+}
+
+/**
+ * 輔助函數：簡易 HTML 跳脫，防止日曆文字含特殊符號破壞版面
+ */
+function escapeHtml(str) {
+    return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+/**
+ * 輔助函數：將 YYYY-MM-DD 轉為 M/D (週X)
+ */
+function formatDateWithWeekday(dateStr) {
+    if (!dateStr) return "";
+    const parts = dateStr.split('-');
+    if (parts.length !== 3) return dateStr;
+    const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+    const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+    return `${parseInt(parts[1], 10)}/${parseInt(parts[2], 10)} (${weekdays[d.getDay()]})`;
+}
+
+/**
+ * 輔助函數：日期字串加減天數 (安全避免時區偏差)
+ */
+function addDaysToDateStr(dateStr, days) {
+    const parts = dateStr.split('-');
+    const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10) + days);
+    return formatDateString(d);
+}
+
+/**
+ * 0. 渲染 Google 日曆連動卡片 (隨上方 targetDate 自動連動)
+ */
+function renderCalendar() {
+    const container = document.getElementById("calendar-list-container");
+    const countBadge = document.getElementById("calendar-count");
+    const dateLabel = document.getElementById("calendar-date-label");
+    if (!container) return;
+
+    const targetDate = state.targetDate;
+    const isWeekView = state.currentCalendarView === "week";
+    const endDateRange = isWeekView ? addDaysToDateStr(targetDate, 6) : targetDate;
+
+    if (dateLabel) {
+        dateLabel.textContent = isWeekView
+            ? `${formatDisplayDate(targetDate)} ~ ${formatDisplayDate(endDateRange)}`
+            : formatDateWithWeekday(targetDate);
+    }
+
+    container.innerHTML = "";
+
+    // 若後端尚未重新部署或尚未授權日曆權限，顯示引導提示
+    if (state.isConnected && state.calendarStatus === "not_deployed") {
+        if (countBadge) countBadge.textContent = "待部署";
+        container.innerHTML = `<li class="calendar-notice">📅 請將更新後的 <strong>backend.gs</strong> 貼至 Google Apps Script 並重新部署，即可開始連動您的 Google 日曆。</li>`;
+        return;
+    }
+
+    if (state.isConnected && state.calendarStatus === "error") {
+        if (countBadge) countBadge.textContent = "未授權";
+        container.innerHTML = `<li class="calendar-notice">⚠️ 尚未取得 Google 日曆存取權限，請至 Apps Script 重新授權並部署。<br><small>${escapeHtml(state.calendarErrorMsg)}</small></li>`;
+        return;
+    }
+
+    // 篩選出落在當日或近 7 天內的活動與工作（支援跨日活動）
+    const events = (state.calendarEvents || [])
+        .filter(ev => {
+            const evStart = ev.date || "";
+            const evEnd = ev.endDate || evStart;
+            return evStart <= endDateRange && evEnd >= targetDate;
+        })
+        .map(ev => ({ ...ev, itemType: "event" }));
+
+    const todayStr = formatDateString(new Date());
+    const includeOverdue = targetDate === todayStr;
+
+    const tasks = (state.googleTasks || [])
+        .filter(t => {
+            const tDate = t.date || "";
+            const inRange = tDate >= targetDate && tDate <= endDateRange;
+            // 若目前檢視「今天」，同步顯示過去尚未完成的逾期工作（比照 Google 日曆待處理工作）
+            const isOverduePending = includeOverdue && !t.completed && tDate && tDate < targetDate;
+            return inRange || isOverduePending;
+        })
+        .map(t => ({
+            ...t,
+            itemType: "task",
+            isOverdue: !t.completed && t.date < targetDate
+        }));
+
+    const combinedItems = [...events, ...tasks];
+
+    // 排序：依日期升序 -> 未完成在前、已完成工作在後 -> 全天/工作在前 -> 開始時間升序
+    combinedItems.sort((a, b) => {
+        if (a.date !== b.date) return String(a.date).localeCompare(String(b.date));
+        const aDone = a.itemType === "task" && a.completed;
+        const bDone = b.itemType === "task" && b.completed;
+        if (aDone !== bDone) return aDone ? 1 : -1;
+        if (a.itemType !== b.itemType) {
+            if (a.itemType === "event" && a.isAllDay) return -1;
+            if (b.itemType === "event" && b.isAllDay) return 1;
+            return a.itemType === "task" ? -1 : 1;
+        }
+        if (a.isAllDay !== b.isAllDay) return a.isAllDay ? -1 : 1;
+        return String(a.startTime || "").localeCompare(String(b.startTime || ""));
+    });
+
+    if (countBadge) {
+        countBadge.textContent = `${combinedItems.length} 項行程`;
+    }
+
+    if (combinedItems.length === 0) {
+        container.innerHTML = `<li class="empty-msg">${isWeekView ? "未來 7 天無日曆活動或工作" : "這天沒有排定活動或工作"}</li>`;
+    } else {
+        combinedItems.forEach(item => {
+            const li = document.createElement("li");
+
+            if (item.itemType === "task") {
+                li.className = `calendar-item is-task ${item.completed ? "completed" : ""} ${item.isOverdue ? "overdue" : ""}`;
+
+                const dateChipHtml = item.isOverdue
+                    ? `<span class="cal-overdue-chip">逾期 ${formatDisplayDate(item.date)}</span>`
+                    : (isWeekView ? `<span class="cal-date-chip">${formatDateWithWeekday(item.date)}</span>` : "");
+
+                const metaHtml = item.description
+                    ? `<span class="cal-item-meta">${escapeHtml(item.description.replace(/\s+/g, " ").trim())}</span>`
+                    : "";
+
+                li.innerHTML = `
+                    <div class="calendar-item-main">
+                        <input type="checkbox" class="todo-checkbox cal-task-checkbox" ${item.completed ? "checked" : ""} title="勾選完成此工作">
+                        ${dateChipHtml}
+                        <span class="cal-task-chip">工作</span>
+                        <div class="cal-item-content">
+                            <span class="cal-item-title">${escapeHtml(item.title)}</span>
+                            ${metaHtml}
+                        </div>
+                    </div>
+                    <button class="btn-delete-item" title="從 Google 工作清單刪除此項目">🗑️</button>
+                `;
+
+                li.querySelector(".cal-task-checkbox").addEventListener("change", (e) => {
+                    toggleGoogleTaskItem(item, e.target.checked);
+                });
+
+                li.querySelector(".btn-delete-item").addEventListener("click", () => {
+                    deleteGoogleTaskItem(item);
+                });
+            } else {
+                li.className = `calendar-item ${item.isAllDay ? "all-day" : ""}`;
+
+                const timeText = item.isAllDay
+                    ? "全天"
+                    : (item.endTime ? `${item.startTime} - ${item.endTime}` : (item.startTime || "全天"));
+
+                const dateChipHtml = isWeekView || (item.endDate && item.endDate !== item.date)
+                    ? `<span class="cal-date-chip">${item.endDate && item.endDate !== item.date ? `${formatDisplayDate(item.date)}~${formatDisplayDate(item.endDate)}` : formatDateWithWeekday(item.date)}</span>`
+                    : "";
+
+                const metaParts = [];
+                if (item.location) metaParts.push(`📍 ${item.location}`);
+                if (item.description) metaParts.push(item.description.replace(/\s+/g, " ").trim());
+                const metaHtml = metaParts.length > 0
+                    ? `<span class="cal-item-meta">${escapeHtml(metaParts.join(" · "))}</span>`
+                    : "";
+
+                li.innerHTML = `
+                    <div class="calendar-item-main">
+                        ${dateChipHtml}
+                        <span class="cal-time-chip ${item.isAllDay ? "all-day" : ""}">${escapeHtml(timeText)}</span>
+                        <div class="cal-item-content">
+                            <span class="cal-item-title">${escapeHtml(item.title)}</span>
+                            ${metaHtml}
+                        </div>
+                    </div>
+                    <button class="btn-delete-item" title="從 Google 日曆刪除此活動">🗑️</button>
+                `;
+
+                li.querySelector(".btn-delete-item").addEventListener("click", () => {
+                    deleteCalendarEventItem(item);
+                });
+            }
+
+            container.appendChild(li);
+        });
+    }
+
+    // 若尚未部署新版或尚未在 Apps Script 啟用 Tasks API，在底部附加提示（不影響活動顯示）
+    if (state.isConnected && state.tasksStatus === "not_deployed") {
+        const noticeLi = document.createElement("li");
+        noticeLi.className = "calendar-notice";
+        noticeLi.innerHTML = `💡 尚未偵測到後端「工作」功能：請確認已將最新 <strong>backend.gs</strong> 貼上 Apps Script，並在右上角點 <strong>「部署 → 管理部署作業 → 鉛筆 → 建立新版本 → 部署」</strong>。`;
+        container.appendChild(noticeLi);
+    } else if (state.isConnected && state.tasksStatus === "not_enabled") {
+        const noticeLi = document.createElement("li");
+        noticeLi.className = "calendar-notice";
+        noticeLi.innerHTML = `💡 若要一併顯示 Google 日曆的「工作」，請在 Apps Script 左側點 <strong>「服務 (+)」→ 加入「Tasks API」</strong>，執行 <code>testCalendarAndTasksAuth</code> 授權後重新部署。`;
+        container.appendChild(noticeLi);
+    } else if (state.isConnected && state.tasksStatus === "error") {
+        const noticeLi = document.createElement("li");
+        noticeLi.className = "calendar-notice";
+        noticeLi.innerHTML = `⚠️ 讀取 Google 日曆「工作」失敗，請在 Apps Script 執行 <code>testCalendarAndTasksAuth</code> 完成授權後重新部署。<br><small>${escapeHtml(state.tasksErrorMsg)}</small>`;
+        container.appendChild(noticeLi);
+    }
 }
 
 /**
@@ -1124,6 +1415,201 @@ function deleteTodoItem(id) {
     state.todos = state.todos.filter(t => t.ID !== id);
     renderTodos();
     executeBackendAction("deleteTodo", { id: id });
+}
+
+/**
+ * 行事曆：新增當日活動或工作並同步至 Google
+ */
+async function addNewCalendarEvent() {
+    const titleInput = document.getElementById("new-cal-title");
+    const timeInput = document.getElementById("new-cal-time");
+    const typeSelect = document.getElementById("new-cal-type");
+    if (!titleInput) return;
+
+    const title = titleInput.value.trim();
+    const itemType = typeSelect ? typeSelect.value : "event";
+    if (!title) {
+        showToast(itemType === "task" ? "⚠️ 請輸入工作名稱！" : "⚠️ 請輸入活動名稱！");
+        return;
+    }
+
+    // 若選擇新增「工作 (Google Tasks)」
+    if (itemType === "task") {
+        const tempId = "temp_task_" + Date.now();
+        const newTask = {
+            id: tempId,
+            itemType: "task",
+            taskListId: "@default",
+            taskListTitle: "",
+            title: title,
+            date: state.targetDate,
+            endDate: state.targetDate,
+            startTime: "",
+            endTime: "",
+            isAllDay: true,
+            completed: false,
+            location: "",
+            description: ""
+        };
+
+        state.googleTasks.push(newTask);
+        titleInput.value = "";
+        renderCalendar();
+
+        const res = await executeBackendAction("addGoogleTask", {
+            data: {
+                date: newTask.date,
+                title: newTask.title
+            }
+        });
+
+        if (res && res.status === "success") {
+            if (res.task && res.task.id) {
+                const idx = state.googleTasks.findIndex(t => t.id === tempId);
+                if (idx !== -1) {
+                    state.googleTasks[idx] = res.task;
+                    saveLocalData();
+                    renderCalendar();
+                }
+            }
+            showToast(`☑️ 已新增日曆工作：${title}`);
+        } else if (res && res.status === "error") {
+            state.googleTasks = state.googleTasks.filter(t => t.id !== tempId);
+            saveLocalData();
+            renderCalendar();
+        }
+        return;
+    }
+
+    // 新增「活動 (Google Calendar Event)」
+    const startTime = timeInput ? timeInput.value.trim() : "";
+    const tempId = "temp_cal_" + Date.now();
+    const isAllDay = !startTime;
+    let endTime = "";
+    if (startTime) {
+        const parts = startTime.split(':');
+        const h = (parseInt(parts[0], 10) + 1) % 24;
+        endTime = `${String(h).padStart(2, '0')}:${parts[1] || '00'}`;
+    }
+
+    const newEvent = {
+        id: tempId,
+        itemType: "event",
+        title: title,
+        date: state.targetDate,
+        endDate: state.targetDate,
+        startTime: startTime,
+        endTime: endTime,
+        isAllDay: isAllDay,
+        location: "",
+        description: ""
+    };
+
+    state.calendarEvents.push(newEvent);
+    titleInput.value = "";
+    if (timeInput) timeInput.value = "";
+    renderCalendar();
+
+    const res = await executeBackendAction("addCalendarEvent", {
+        data: {
+            date: newEvent.date,
+            title: newEvent.title,
+            startTime: newEvent.startTime,
+            endTime: newEvent.endTime
+        }
+    });
+
+    if (res && res.status === "success") {
+        if (res.event && res.event.id) {
+            const idx = state.calendarEvents.findIndex(e => e.id === tempId);
+            if (idx !== -1) {
+                state.calendarEvents[idx] = res.event;
+                saveLocalData();
+                renderCalendar();
+            }
+        }
+        showToast(`📅 已新增日曆活動：${title}`);
+    } else if (res && res.status === "error") {
+        state.calendarEvents = state.calendarEvents.filter(e => e.id !== tempId);
+        saveLocalData();
+        renderCalendar();
+    }
+}
+
+/**
+ * 行事曆：刪除活動並同步至 Google 日曆
+ */
+async function deleteCalendarEventItem(ev) {
+    if (!confirm(`確定要從 Google 日曆刪除活動「${ev.title}」（${formatDisplayDate(ev.date)}）嗎？`)) {
+        return;
+    }
+
+    const backup = [...state.calendarEvents];
+    state.calendarEvents = state.calendarEvents.filter(e => !(e.id === ev.id && e.date === ev.date));
+    renderCalendar();
+
+    const res = await executeBackendAction("deleteCalendarEvent", {
+        id: ev.id,
+        date: ev.date
+    });
+
+    if (res && res.status === "success") {
+        showToast("🗑️ 已從 Google 日曆刪除活動");
+    } else {
+        state.calendarEvents = backup;
+        saveLocalData();
+        renderCalendar();
+    }
+}
+
+/**
+ * 行事曆：勾選/取消完成 Google Tasks 工作
+ */
+async function toggleGoogleTaskItem(task, isChecked) {
+    const target = state.googleTasks.find(t => t.id === task.id && t.taskListId === task.taskListId);
+    if (!target) return;
+
+    const prevStatus = target.completed;
+    target.completed = isChecked;
+    renderCalendar();
+
+    const res = await executeBackendAction("toggleGoogleTask", {
+        taskListId: target.taskListId,
+        taskId: target.id,
+        completed: isChecked
+    });
+
+    if (!res || res.status !== "success") {
+        target.completed = prevStatus;
+        saveLocalData();
+        renderCalendar();
+    }
+}
+
+/**
+ * 行事曆：刪除 Google Tasks 工作
+ */
+async function deleteGoogleTaskItem(task) {
+    if (!confirm(`確定要從 Google 工作清單刪除「${task.title}」（${formatDisplayDate(task.date)}）嗎？`)) {
+        return;
+    }
+
+    const backup = [...state.googleTasks];
+    state.googleTasks = state.googleTasks.filter(t => !(t.id === task.id && t.taskListId === task.taskListId));
+    renderCalendar();
+
+    const res = await executeBackendAction("deleteGoogleTask", {
+        taskListId: task.taskListId,
+        taskId: task.id
+    });
+
+    if (res && res.status === "success") {
+        showToast("🗑️ 已從 Google 工作清單刪除項目");
+    } else {
+        state.googleTasks = backup;
+        saveLocalData();
+        renderCalendar();
+    }
 }
 
 /**
