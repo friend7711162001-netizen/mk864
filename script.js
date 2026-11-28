@@ -129,7 +129,7 @@ function initDate() {
 function initEmailSetting() {
     const emailInput = document.getElementById("shuttle-email");
     if (emailInput && typeof CONFIG !== "undefined") {
-        emailInput.value = CONFIG.DEFAULT_EMAIL || "service@yaling-hotel.tw";
+        emailInput.value = CONFIG.DEFAULT_EMAIL || "service@yaling-hotel.tw, yu@yaling-hotel.tw";
     }
 }
 
@@ -1528,7 +1528,12 @@ function deleteDepositItem(id) {
  * 一鍵發送接送機日課表郵件 (自動計算並寄送明日日程)
  */
 async function sendShuttleEmail() {
-    const email = document.getElementById("shuttle-email").value.trim();
+    const rawEmail = document.getElementById("shuttle-email").value.trim();
+    const email = rawEmail
+        .split(/[,，;；]+/)
+        .map(e => e.trim())
+        .filter(Boolean)
+        .join(", ");
     if (!email) {
         showToast("⚠️ 請輸入有效的收件電子信箱！");
         return;

@@ -10,8 +10,8 @@ const CONFIG = {
     // 請在此處貼上您的 Google Apps Script 網頁應用程式 URL
     GAS_URL: "https://script.google.com/macros/s/AKfycbyr20rm82wDeSIZ-F1heSSiWXmsOc8_zUV1gshZbuhKCYxwQV4vIX70fEJLNzh3FuRD/exec",
 
-    // 預設的接送機表收件信箱
-    DEFAULT_EMAIL: "service@yaling-hotel.tw",
+    // 預設的接送機表收件信箱（多組信箱以逗號分隔）
+    DEFAULT_EMAIL: "service@yaling-hotel.tw, yu@yaling-hotel.tw",
     
     // 系統登入密碼
     LOGIN_PASSWORD: "496527"

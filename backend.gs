@@ -11,8 +11,8 @@
  * 7. 第一次部署後，可以在網頁端點選「初始化工作表」按鈕，或手動在 GAS 中執行 `initSheets` 函式以自動建立所有工作表。
  */
 
-// 預設收件信箱
-const DEFAULT_EMAIL = "service@yaling-hotel.tw";
+// 預設收件信箱（多組信箱以逗號分隔）
+const DEFAULT_EMAIL = "service@yaling-hotel.tw, yu@yaling-hotel.tw";
 
 // 系統登入密碼 (必須與前端 config.js 中的密碼保持一致)
 const LOGIN_PASSWORD = "496527";

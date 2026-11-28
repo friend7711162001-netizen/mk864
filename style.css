@@ -757,7 +757,7 @@ body {
     font-family: var(--font-sans);
     font-size: 14px;
     outline: none;
-    width: 200px;
+    width: 340px;
     color: var(--text-main);
 }
 
@@ -1106,10 +1106,17 @@ body {
         justify-content: space-between;
     }
 
+    .nav-tabs {
+        overflow-x: auto;
+        flex-wrap: nowrap;
+        -webkit-overflow-scrolling: touch;
+    }
+
     .tab-btn {
         padding: 8px 10px;
         font-size: 13px;
-        flex: 1;
+        flex: 0 0 auto;
+        white-space: nowrap;
         text-align: center;
     }
 
@@ -1394,4 +1401,28 @@ body {
     color: var(--color-accent);
     font-weight: 600;
     margin-top: 4px;
+}
+
+/* ==========================================================================
+   嵌入外部頁面分頁專屬樣式 (Iframe Tab)
+   ========================================================================== */
+.iframe-card {
+    padding: 0;
+    overflow: hidden;
+}
+
+.embedded-page-frame {
+    width: 100%;
+    height: calc(100vh - 150px);
+    min-height: 650px;
+    border: none;
+    display: block;
+    background-color: var(--color-white);
+}
+
+@media (max-width: 768px) {
+    .embedded-page-frame {
+        height: calc(100vh - 200px);
+        min-height: 550px;
+    }
 }
