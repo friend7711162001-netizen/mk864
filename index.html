@@ -10,7 +10,7 @@
     <link
         href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Outfit:wght@300;400;600&display=swap"
         rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=2.6">
     <!-- 行動裝置圖示設定 -->
     <meta name="theme-color" content="#4A6B5D">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -109,6 +109,7 @@
                                         <button class="filter-btn active" data-calview="day">當日</button>
                                         <button class="filter-btn" data-calview="week">近 7 天</button>
                                     </div>
+                                    <button id="btn-manage-recurring" class="btn-secondary btn-sm" title="管理每月/每週自動同步至日曆的固定事項">⚙️ 固定事項</button>
                                     <span class="badge" id="calendar-count">0 項行程</span>
                                 </div>
                             </div>
@@ -415,7 +416,47 @@
 
     <!-- ================= 彈出式視窗 (Modals) ================= -->
 
-    <!-- 訂金彈窗已移除，改為直接在表格首行新增與直接編輯 -->
+    <!-- 固定事項管理彈窗 -->
+    <div id="recurring-modal" class="modal hidden">
+        <div class="modal-content recurring-modal-content">
+            <div class="recurring-modal-header">
+                <h3>⚙️ 每月／每週固定事項</h3>
+                <button id="btn-close-recurring-x" class="btn-text-action" title="關閉">✕</button>
+            </div>
+            <p class="recurring-modal-desc">
+                設定後的固定事項會自動同步至您的 <strong>Google 日曆（工作清單）</strong>，手機與電腦皆可雙向勾選完成；修改或刪除規則也會即時同步更新日曆。
+            </p>
+
+            <div class="recurring-form-row">
+                <select id="rec-type" class="cal-type-select">
+                    <option value="每月最後一天">每月最後一天</option>
+                    <option value="每月固定日">每月固定日</option>
+                    <option value="每週固定日">每週固定日</option>
+                </select>
+                <select id="rec-day-month" class="cal-type-select hidden" title="選擇每月幾號"></select>
+                <select id="rec-day-week" class="cal-type-select hidden" title="選擇星期幾">
+                    <option value="1">每週一</option>
+                    <option value="2">每週二</option>
+                    <option value="3">每週三</option>
+                    <option value="4">每週四</option>
+                    <option value="5">每週五</option>
+                    <option value="6">每週六</option>
+                    <option value="0">每週日</option>
+                </select>
+                <input type="text" id="rec-title" placeholder="輸入固定事項名稱..." class="rec-title-input">
+                <button id="btn-save-rec" class="btn-primary btn-sm">新增</button>
+                <button id="btn-cancel-rec-edit" class="btn-secondary btn-sm hidden">取消</button>
+            </div>
+
+            <ul id="recurring-rules-list" class="recurring-list">
+                <li class="empty-msg">載入中...</li>
+            </ul>
+
+            <div class="modal-actions" style="margin-top: 16px; padding-top: 14px;">
+                <button id="btn-close-recurring" class="btn-secondary">關閉</button>
+            </div>
+        </div>
+    </div>
 
     <!-- 提示彈窗 (Toast) -->
     <div id="toast" class="toast hidden"></div>
@@ -492,7 +533,7 @@
 
     <!-- 腳本引入 -->
     <script src="config.js?v=2.3"></script>
-    <script src="script.js?v=2.4"></script>
+    <script src="script.js?v=2.5"></script>
 </body>
 
 </html>

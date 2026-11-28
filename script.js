@@ -14,6 +14,8 @@ let state = {
     deposits: [],       // 訂金紀錄 (全域，以編號或入住日排序)
     calendarEvents: [], // Google 日曆活動 (日期相關)
     googleTasks: [],    // Google 日曆工作 (Google Tasks)
+    recurringRules: [], // 每月／每週固定排程規則（自動同步至 Google 日曆工作）
+    editingRecurringId: null, // 目前正在編輯的固定排程 ID
     routineTasksList: [ // 例行項目配置 (預設值，同步時由試算表覆蓋)
         "續住整理", "補樓梯間備品", "通知洗衣廠", "通知清潔人員",
         "行程船票開立", "傳明日接送機表", "預訂明日早餐", "與客核對接送機",
@@ -321,6 +323,43 @@ function initEventListeners() {
             }
         });
     }
+
+    // 12. 固定事項管理彈窗事件
+    const recDayMonth = document.getElementById("rec-day-month");
+    if (recDayMonth && recDayMonth.options.length === 0) {
+        for (let d = 1; d <= 31; d++) {
+            const opt = document.createElement("option");
+            opt.value = String(d);
+            opt.textContent = `每月 ${d} 號`;
+            recDayMonth.appendChild(opt);
+        }
+    }
+
+    const btnManageRec = document.getElementById("btn-manage-recurring");
+    const btnCloseRec = document.getElementById("btn-close-recurring");
+    const btnCloseRecX = document.getElementById("btn-close-recurring-x");
+    const recModal = document.getElementById("recurring-modal");
+    const recTypeSelect = document.getElementById("rec-type");
+    const btnSaveRec = document.getElementById("btn-save-rec");
+    const btnCancelRecEdit = document.getElementById("btn-cancel-rec-edit");
+    const recTitleInput = document.getElementById("rec-title");
+
+    if (btnManageRec) btnManageRec.addEventListener("click", openRecurringModal);
+    if (btnCloseRec) btnCloseRec.addEventListener("click", closeRecurringModal);
+    if (btnCloseRecX) btnCloseRecX.addEventListener("click", closeRecurringModal);
+    if (recModal) {
+        recModal.addEventListener("click", (e) => {
+            if (e.target === recModal) closeRecurringModal();
+        });
+    }
+    if (recTypeSelect) recTypeSelect.addEventListener("change", updateRecurringDayInputs);
+    if (btnSaveRec) btnSaveRec.addEventListener("click", saveRecurringRuleFromModal);
+    if (btnCancelRecEdit) btnCancelRecEdit.addEventListener("click", resetRecurringForm);
+    if (recTitleInput) {
+        recTitleInput.addEventListener("keypress", (e) => {
+            if (e.key === "Enter") saveRecurringRuleFromModal();
+        });
+    }
 }
 
 /**
@@ -395,6 +434,9 @@ async function syncData(showOverlay = false, silent = false) {
             state.deposits = result.data.deposits || [];
             if (result.data.routineConfig && result.data.routineConfig.length > 0) {
                 state.routineTasksList = result.data.routineConfig.map(r => r.項目名稱);
+            }
+            if (Array.isArray(serverData.recurringRules)) {
+                state.recurringRules = serverData.recurringRules;
             }
 
             // 處理 Google 日曆同步資料與狀態
@@ -508,6 +550,7 @@ function loadLocalData() {
     state.deposits = JSON.parse(localStorage.getItem("mk_deposits")) || [];
     state.calendarEvents = JSON.parse(localStorage.getItem("mk_calendarEvents")) || [];
     state.googleTasks = JSON.parse(localStorage.getItem("mk_googleTasks")) || [];
+    state.recurringRules = JSON.parse(localStorage.getItem("mk_recurringRules")) || [];
 }
 
 /**
@@ -522,6 +565,7 @@ function saveLocalData() {
     localStorage.setItem("mk_deposits", JSON.stringify(state.deposits));
     localStorage.setItem("mk_calendarEvents", JSON.stringify(state.calendarEvents));
     localStorage.setItem("mk_googleTasks", JSON.stringify(state.googleTasks));
+    localStorage.setItem("mk_recurringRules", JSON.stringify(state.recurringRules));
 }
 
 /**
@@ -1609,6 +1653,213 @@ async function deleteGoogleTaskItem(task) {
         state.googleTasks = backup;
         saveLocalData();
         renderCalendar();
+    }
+}
+
+// ==========================================================================
+// 固定事項管理彈窗邏輯 (自動同步至 Google 日曆工作)
+// ==========================================================================
+
+function openRecurringModal() {
+    const modal = document.getElementById("recurring-modal");
+    if (!modal) return;
+    resetRecurringForm();
+    renderRecurringRulesList();
+    modal.classList.remove("hidden");
+}
+
+function closeRecurringModal() {
+    const modal = document.getElementById("recurring-modal");
+    if (modal) modal.classList.add("hidden");
+    resetRecurringForm();
+}
+
+function updateRecurringDayInputs() {
+    const type = document.getElementById("rec-type").value;
+    const monthSelect = document.getElementById("rec-day-month");
+    const weekSelect = document.getElementById("rec-day-week");
+
+    if (type === "每月固定日") {
+        monthSelect.classList.remove("hidden");
+        weekSelect.classList.add("hidden");
+    } else if (type === "每週固定日") {
+        monthSelect.classList.add("hidden");
+        weekSelect.classList.remove("hidden");
+    } else {
+        monthSelect.classList.add("hidden");
+        weekSelect.classList.add("hidden");
+    }
+}
+
+function resetRecurringForm() {
+    state.editingRecurringId = null;
+    const typeEl = document.getElementById("rec-type");
+    const monthEl = document.getElementById("rec-day-month");
+    const weekEl = document.getElementById("rec-day-week");
+    const titleEl = document.getElementById("rec-title");
+    const saveBtn = document.getElementById("btn-save-rec");
+    const cancelBtn = document.getElementById("btn-cancel-rec-edit");
+
+    if (typeEl) typeEl.value = "每月最後一天";
+    if (monthEl) monthEl.value = "1";
+    if (weekEl) weekEl.value = "1";
+    if (titleEl) titleEl.value = "";
+    if (saveBtn) saveBtn.textContent = "新增";
+    if (cancelBtn) cancelBtn.classList.add("hidden");
+    updateRecurringDayInputs();
+}
+
+function formatRecurringRuleLabel(rule) {
+    const type = String(rule.週期類型 || "").trim();
+    if (type === "每月最後一天") return "每月月底";
+    if (type === "每月固定日") return `每月 ${rule.日期值 || 1} 號`;
+    if (type === "每週固定日") {
+        const weekMap = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"];
+        return `每${weekMap[parseInt(rule.日期值, 10)] || "週一"}`;
+    }
+    return type || "固定";
+}
+
+function renderRecurringRulesList() {
+    const listEl = document.getElementById("recurring-rules-list");
+    if (!listEl) return;
+    listEl.innerHTML = "";
+
+    const rules = state.recurringRules || [];
+    if (rules.length === 0) {
+        listEl.innerHTML = `<li class="empty-msg">尚未設定任何固定事項</li>`;
+        return;
+    }
+
+    rules.forEach(rule => {
+        const li = document.createElement("li");
+        li.className = "recurring-item";
+        li.innerHTML = `
+            <div class="recurring-item-info">
+                <span class="recurring-rule-badge">${escapeHtml(formatRecurringRuleLabel(rule))}</span>
+                <span class="recurring-item-title">${escapeHtml(rule.事項名稱)}</span>
+            </div>
+            <div class="recurring-item-actions">
+                <button class="btn-text-action btn-sm btn-edit-rec" title="編輯">✏️</button>
+                <button class="btn-text-action btn-sm btn-del-rec" style="color: var(--color-accent);" title="刪除">🗑️</button>
+            </div>
+        `;
+
+        li.querySelector(".btn-edit-rec").addEventListener("click", () => startEditRecurringRule(rule));
+        li.querySelector(".btn-del-rec").addEventListener("click", () => deleteRecurringRuleItem(rule));
+        listEl.appendChild(li);
+    });
+}
+
+function startEditRecurringRule(rule) {
+    state.editingRecurringId = rule.ID;
+    const typeEl = document.getElementById("rec-type");
+    const monthEl = document.getElementById("rec-day-month");
+    const weekEl = document.getElementById("rec-day-week");
+    const titleEl = document.getElementById("rec-title");
+    const saveBtn = document.getElementById("btn-save-rec");
+    const cancelBtn = document.getElementById("btn-cancel-rec-edit");
+
+    typeEl.value = rule.週期類型 || "每月最後一天";
+    updateRecurringDayInputs();
+    if (rule.週期類型 === "每月固定日" && rule.日期值) {
+        monthEl.value = String(rule.日期值);
+    } else if (rule.週期類型 === "每週固定日" && rule.日期值 !== undefined && rule.日期值 !== "") {
+        weekEl.value = String(rule.日期值);
+    }
+    titleEl.value = rule.事項名稱 || "";
+    saveBtn.textContent = "儲存修改";
+    cancelBtn.classList.remove("hidden");
+    titleEl.focus();
+}
+
+async function saveRecurringRuleFromModal() {
+    const type = document.getElementById("rec-type").value;
+    const monthVal = document.getElementById("rec-day-month").value;
+    const weekVal = document.getElementById("rec-day-week").value;
+    const title = document.getElementById("rec-title").value.trim();
+
+    if (!title) {
+        showToast("⚠️ 請輸入固定事項名稱！");
+        return;
+    }
+
+    let dayVal = "";
+    if (type === "每月固定日") dayVal = monthVal;
+    else if (type === "每週固定日") dayVal = weekVal;
+
+    const isEditing = Boolean(state.editingRecurringId);
+    const oldRule = isEditing
+        ? state.recurringRules.find(r => String(r.ID) === String(state.editingRecurringId))
+        : null;
+
+    const ruleData = {
+        ID: isEditing ? state.editingRecurringId : ("rec_" + Date.now()),
+        週期類型: type,
+        日期值: dayVal,
+        事項名稱: title,
+        備註: oldRule ? (oldRule.備註 || "") : ""
+    };
+
+    showLoading("正在儲存並同步至 Google 日曆...");
+    const res = await executeBackendAction("saveRecurringRule", {
+        data: ruleData,
+        oldRule: oldRule
+    });
+    hideLoading();
+
+    if (res && res.status === "success") {
+        if (Array.isArray(res.recurringRules)) {
+            state.recurringRules = res.recurringRules;
+        } else if (isEditing) {
+            const idx = state.recurringRules.findIndex(r => String(r.ID) === String(ruleData.ID));
+            if (idx !== -1) state.recurringRules[idx] = ruleData;
+        } else {
+            state.recurringRules.push(ruleData);
+        }
+
+        if (Array.isArray(res.googleTasks)) {
+            state.googleTasks = res.googleTasks;
+        }
+
+        saveLocalData();
+        resetRecurringForm();
+        renderRecurringRulesList();
+        renderCalendar();
+        showToast("✅ 已儲存固定事項並同步上 Google 日曆");
+    }
+}
+
+async function deleteRecurringRuleItem(rule) {
+    if (!confirm(`確定要刪除固定事項「${rule.事項名稱}」（${formatRecurringRuleLabel(rule)}）嗎？\n（未來尚未完成的對應日曆工作也會一併移除）`)) {
+        return;
+    }
+
+    showLoading("正在刪除並清理日曆未來排程...");
+    const res = await executeBackendAction("deleteRecurringRule", {
+        id: rule.ID,
+        rule: rule
+    });
+    hideLoading();
+
+    if (res && res.status === "success") {
+        if (Array.isArray(res.recurringRules)) {
+            state.recurringRules = res.recurringRules;
+        } else {
+            state.recurringRules = state.recurringRules.filter(r => String(r.ID) !== String(rule.ID));
+        }
+
+        if (Array.isArray(res.googleTasks)) {
+            state.googleTasks = res.googleTasks;
+        }
+
+        saveLocalData();
+        if (String(state.editingRecurringId) === String(rule.ID)) {
+            resetRecurringForm();
+        }
+        renderRecurringRulesList();
+        renderCalendar();
+        showToast("🗑️ 已刪除固定事項並同步更新日曆");
     }
 }
 

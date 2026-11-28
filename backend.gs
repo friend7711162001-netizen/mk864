@@ -56,23 +56,30 @@ function doGet(e) {
     const dailyTasks = getSheetData(ss.getSheetByName('每日任務'), false); // 任務不需要 ID 欄位對應
     const deposits = getSheetData(ss.getSheetByName('訂金表'), false); // 訂金以訂編為主鍵
     const routineConfig = getSheetData(ss.getSheetByName('例行項目配置'), false);
+    const timeZone = ss.getSpreadsheetTimeZone();
+
+    // 確保「固定排程」工作表存在並讀取規則
+    const recurringRules = ensureRecurringSheet(ss);
 
     // 取得 Google 日曆行程（過去 30 天 ~ 未來 120 天），若尚未授權日曆權限不影響其餘資料同步
     let calendarEvents = [];
     let calendarError = "";
     try {
-      calendarEvents = getCalendarEventsRange(-30, 120, ss.getSpreadsheetTimeZone());
+      calendarEvents = getCalendarEventsRange(-30, 120, timeZone);
     } catch (calErr) {
       calendarError = calErr.toString();
     }
 
-    // 取得 Google 日曆「工作」(Google Tasks)（過去 30 天 ~ 未來 120 天）
+    // 取得 Google 日曆「工作」(Google Tasks)（過去 30 天 ~ 未來 120 天），並自動補齊未來固定事項至 Google 日曆
     let googleTasks = [];
     let tasksError = "";
     try {
-      const tasksResult = getGoogleTasksRange(-30, 120, ss.getSpreadsheetTimeZone());
+      const tasksResult = getGoogleTasksRange(-30, 120, timeZone);
       googleTasks = tasksResult.tasks;
       tasksError = tasksResult.error;
+      if (!tasksError && recurringRules.length > 0) {
+        syncRecurringRulesToTasks(recurringRules, googleTasks, timeZone);
+      }
     } catch (taskErr) {
       tasksError = taskErr.toString();
     }
@@ -86,6 +93,7 @@ function doGet(e) {
         dailyTasks: dailyTasks,
         deposits: deposits,
         routineConfig: routineConfig,
+        recurringRules: recurringRules,
         calendarEvents: calendarEvents,
         calendarError: calendarError,
         googleTasks: googleTasks,
@@ -190,6 +198,20 @@ function doPost(e) {
         deleteGoogleTask(params.taskListId, params.taskId);
         result.message = '工作項目刪除成功';
         break;
+
+      case 'saveRecurringRule':
+        const saveRecRes = saveRecurringRuleAndSync(ss, params.data, params.oldRule || null);
+        result.recurringRules = saveRecRes.recurringRules;
+        result.googleTasks = saveRecRes.googleTasks;
+        result.message = '固定事項已儲存並同步至 Google 日曆';
+        break;
+
+      case 'deleteRecurringRule':
+        const delRecRes = deleteRecurringRuleAndSync(ss, params.id, params.rule || null);
+        result.recurringRules = delRecRes.recurringRules;
+        result.googleTasks = delRecRes.googleTasks;
+        result.message = '固定事項已刪除並同步清理日曆';
+        break;
         
       default:
         throw new Error('未知的操作指令：' + action);
@@ -266,6 +288,9 @@ function initSheets() {
       routineConfigSheet.appendRow([task]);
     });
   }
+
+  // 7. 固定排程 (自動同步至 Google 日曆工作)
+  ensureRecurringSheet(ss);
 }
 
 /**
@@ -905,4 +930,212 @@ function deleteGoogleTask(taskListId, taskId) {
   }
   const listId = taskListId || '@default';
   Tasks.Tasks.remove(listId, taskId);
+}
+
+// ==========================================================================
+// 每月／每週固定事項 -> 自動同步至 Google 日曆 (Google Tasks)
+// ==========================================================================
+
+const DEFAULT_RECURRING_RULES = [
+  { ID: "rec_1", 週期類型: "每月最後一天", 日期值: "", 事項名稱: "核對豐運動乳清", 備註: "" },
+  { ID: "rec_2", 週期類型: "每月最後一天", 日期值: "", 事項名稱: "民宿月結帳", 備註: "" },
+  { ID: "rec_3", 週期類型: "每月固定日", 日期值: "1", 事項名稱: "印申請補助的卡", 備註: "" },
+  { ID: "rec_4", 週期類型: "每月固定日", 日期值: "1", 事項名稱: "核薪-勁健", 備註: "" },
+  { ID: "rec_5", 週期類型: "每月固定日", 日期值: "1", 事項名稱: "算薪水", 備註: "" },
+  { ID: "rec_6", 週期類型: "每月固定日", 日期值: "21", 事項名稱: "勞健保查核", 備註: "" }
+];
+
+/**
+ * 確保「固定排程」工作表存在（若無則自動建立並填入預設項目），並回傳所有規則
+ */
+function ensureRecurringSheet(ss) {
+  let sheet = ss.getSheetByName('固定排程');
+  if (!sheet) {
+    sheet = ss.insertSheet('固定排程');
+    sheet.appendRow(['ID', '週期類型', '日期值', '事項名稱', '備註']);
+    DEFAULT_RECURRING_RULES.forEach(r => {
+      sheet.appendRow([r.ID, r.週期類型, r.日期值, r.事項名稱, r.備註]);
+    });
+  }
+  return getSheetData(sheet, false);
+}
+
+/**
+ * 計算單一固定規則在「今天 ~ 未來 daysAhead 天」內應出現的所有日期 (YYYY-MM-DD)
+ */
+function getRecurringDatesForRule(rule, timeZone, daysAhead) {
+  const ahead = daysAhead || 65;
+  const now = new Date();
+  const todayObj = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const endObj = new Date(now.getFullYear(), now.getMonth(), now.getDate() + ahead);
+  const todayStr = Utilities.formatDate(todayObj, timeZone, "yyyy-MM-dd");
+  const endStr = Utilities.formatDate(endObj, timeZone, "yyyy-MM-dd");
+
+  const dates = [];
+  const type = String(rule.週期類型 || "").trim();
+
+  if (type === "每月最後一天") {
+    for (let mOffset = 0; mOffset <= 3; mOffset++) {
+      const lastDay = new Date(todayObj.getFullYear(), todayObj.getMonth() + mOffset + 1, 0);
+      const dStr = Utilities.formatDate(lastDay, timeZone, "yyyy-MM-dd");
+      if (dStr >= todayStr && dStr <= endStr && dates.indexOf(dStr) === -1) {
+        dates.push(dStr);
+      }
+    }
+  } else if (type === "每月固定日") {
+    const targetDay = parseInt(rule.日期值, 10);
+    if (!isNaN(targetDay) && targetDay >= 1 && targetDay <= 31) {
+      for (let mOffset = 0; mOffset <= 3; mOffset++) {
+        const y = todayObj.getFullYear();
+        const m = todayObj.getMonth() + mOffset;
+        const lastDayNum = new Date(y, m + 1, 0).getDate();
+        const actualDay = Math.min(targetDay, lastDayNum);
+        const dObj = new Date(y, m, actualDay);
+        const dStr = Utilities.formatDate(dObj, timeZone, "yyyy-MM-dd");
+        if (dStr >= todayStr && dStr <= endStr && dates.indexOf(dStr) === -1) {
+          dates.push(dStr);
+        }
+      }
+    }
+  } else if (type === "每週固定日") {
+    const targetWeekday = parseInt(rule.日期值, 10); // 0=日, 1=一 ... 6=六
+    if (!isNaN(targetWeekday) && targetWeekday >= 0 && targetWeekday <= 6) {
+      for (let dOffset = 0; dOffset <= ahead; dOffset++) {
+        const dObj = new Date(todayObj.getFullYear(), todayObj.getMonth(), todayObj.getDate() + dOffset);
+        if (dObj.getDay() === targetWeekday) {
+          dates.push(Utilities.formatDate(dObj, timeZone, "yyyy-MM-dd"));
+        }
+      }
+    }
+  }
+
+  return dates;
+}
+
+/**
+ * 將固定排程規則中「未來 65 天內尚未建立」的工作自動同步寫入 Google 日曆 (Google Tasks)
+ * 若該日期＋標題已存在（不論已完成或未完成），則跳過，絕不重複建立
+ */
+function syncRecurringRulesToTasks(rules, existingTasks, timeZone) {
+  if (typeof Tasks === 'undefined' || !rules || rules.length === 0) return;
+
+  let defaultList = null;
+
+  rules.forEach(rule => {
+    const title = String(rule.事項名稱 || "").trim();
+    if (!title) return;
+
+    const targetDates = getRecurringDatesForRule(rule, timeZone, 65);
+    targetDates.forEach(dateStr => {
+      const alreadyExists = existingTasks.some(t =>
+        t.date === dateStr && String(t.title || "").trim() === title
+      );
+      if (alreadyExists) return;
+
+      // 延遲查詢預設工作清單（只在真的需要寫入新工作時才呼叫 API）
+      if (!defaultList) {
+        const listsResp = Tasks.Tasklists.list({ maxResults: 1 });
+        defaultList = (listsResp && listsResp.items && listsResp.items.length > 0)
+          ? listsResp.items[0]
+          : { id: '@default', title: '' };
+      }
+
+      const created = Tasks.Tasks.insert({
+        title: title,
+        due: dateStr + "T00:00:00.000Z",
+        notes: rule.備註 ? String(rule.備註) : ""
+      }, defaultList.id);
+
+      existingTasks.push({
+        id: created.id,
+        itemType: "task",
+        taskListId: defaultList.id,
+        taskListTitle: defaultList.title || "",
+        title: created.title || title,
+        date: created.due ? String(created.due).slice(0, 10) : dateStr,
+        endDate: created.due ? String(created.due).slice(0, 10) : dateStr,
+        startTime: "",
+        endTime: "",
+        isAllDay: true,
+        completed: created.status === "completed",
+        location: "",
+        description: created.notes || ""
+      });
+    });
+  });
+}
+
+/**
+ * 清理某條舊規則在「今天含以後」且「尚未完成」的對應 Google Tasks（供修改或刪除規則時使用）
+ */
+function removeFuturePendingTasksForRule(rule, existingTasks, timeZone) {
+  if (typeof Tasks === 'undefined' || !rule) return;
+  const oldTitle = String(rule.事項名稱 || "").trim();
+  if (!oldTitle) return;
+
+  const targetDates = getRecurringDatesForRule(rule, timeZone, 65);
+  if (targetDates.length === 0) return;
+
+  for (let i = existingTasks.length - 1; i >= 0; i--) {
+    const t = existingTasks[i];
+    if (!t.completed && String(t.title || "").trim() === oldTitle && targetDates.indexOf(t.date) !== -1) {
+      try {
+        Tasks.Tasks.remove(t.taskListId || '@default', t.id);
+        existingTasks.splice(i, 1);
+      } catch (err) {
+        Logger.log('清理舊固定工作失敗: ' + err.toString());
+      }
+    }
+  }
+}
+
+/**
+ * 新增或修改固定排程規則，並立即同步更新 Google 日曆 (Google Tasks)
+ */
+function saveRecurringRuleAndSync(ss, ruleData, oldRule) {
+  const timeZone = ss.getSpreadsheetTimeZone();
+  ensureRecurringSheet(ss);
+  saveRow('固定排程', ruleData, 'ID');
+
+  const recurringRules = getSheetData(ss.getSheetByName('固定排程'), false);
+  let googleTasks = [];
+
+  if (typeof Tasks !== 'undefined') {
+    const taskRes = getGoogleTasksRange(-30, 120, timeZone);
+    googleTasks = taskRes.tasks || [];
+    if (oldRule) {
+      removeFuturePendingTasksForRule(oldRule, googleTasks, timeZone);
+    }
+    syncRecurringRulesToTasks(recurringRules, googleTasks, timeZone);
+  }
+
+  return {
+    recurringRules: recurringRules,
+    googleTasks: googleTasks
+  };
+}
+
+/**
+ * 刪除固定排程規則，並同步移除未來尚未完成的對應 Google Tasks
+ */
+function deleteRecurringRuleAndSync(ss, ruleId, oldRule) {
+  const timeZone = ss.getSpreadsheetTimeZone();
+  ensureRecurringSheet(ss);
+  deleteRow('固定排程', ruleId, 'ID');
+
+  const recurringRules = getSheetData(ss.getSheetByName('固定排程'), false);
+  let googleTasks = [];
+
+  if (typeof Tasks !== 'undefined') {
+    const taskRes = getGoogleTasksRange(-30, 120, timeZone);
+    googleTasks = taskRes.tasks || [];
+    if (oldRule) {
+      removeFuturePendingTasksForRule(oldRule, googleTasks, timeZone);
+    }
+  }
+
+  return {
+    recurringRules: recurringRules,
+    googleTasks: googleTasks
+  };
 }
